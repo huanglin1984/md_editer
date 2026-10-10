@@ -1,0 +1,42 @@
+# ==================== Python ====================
+__pycache__/
+**/__pycache__/
+*.py[cod]            # .pyc .pyo .pyd
+*.egg-info/
+.Python
+*.so
+
+# ==================== PyInstaller ====================
+# build/ 和 dist/ 是 PyInstaller 默认输出目录
+build/
+dist/
+.vscode/
+
+# ==================== 运行时数据 ====================
+# main.py 的日志按天滚动到 logs/, 不应入版本控制
+logs/
+*.log
+
+# ==================== IDE / 编辑器 ====================
+# 共享调试配置 (.vscode/launch.json), 其余个人化配置忽略
+.vscode/*
+!.vscode/launch.json
+
+.idea/               # PyCharm / JetBrains
+*.swp                # Vim
+*.swo
+*~                   # 各种编辑器的临时备份
+
+# ==================== 系统垃圾 ====================
+.DS_Store            # macOS
+Thumbs.db            # Windows
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/        # Windows 回收站
+
+# ==================== 测试 / 临时 ====================
+*.tmp
+*.bak
+.coverage
+htmlcov/             # pytest-cov 输出
+.pytest_cache/
