@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import (QApplication, QMainWindow, QFileDialog, QMessageBox
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QKeySequence, QFont
 from PyQt5 import uic
+from utils.resource_path import resource_path
 
 
 class MarkdownEditor(QMainWindow):
@@ -19,9 +20,13 @@ class MarkdownEditor(QMainWindow):
         super().__init__()
 
         # 从 UI 文件夹加载界面
-        ui_path = os.path.join(os.path.dirname(__file__), 'UI', 'md_edit.ui')
-        uic.loadUi(ui_path, self)
-
+        try:
+            ui_path = os.path.join(os.path.dirname(__file__), 'UI', 'md_edit.ui')
+            uic.loadUi(ui_path, self)
+        except:
+            ui_path = resource_path('UI', 'md_edit.ui')
+            uic.loadUi(ui_path, self)
+        
         # 状态变量
         self.current_file = None          # 当前打开的文件路径
         self.is_modified = False           # 文件是否已修改
