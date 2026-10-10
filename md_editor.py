@@ -363,11 +363,11 @@ class MarkdownEditor(QMainWindow):
         html = re.sub(r'__(.+?)__', r'<strong>\1</strong>', html)
         html = re.sub(r'_(.+?)_', r'<em>\1</em>', html)
 
+        # 代码块（必须先于行内代码处理，否则裸 ``` 会先被 ` 反引号正则吃掉）
+        html = re.sub(r'```(\w*)\n(.+?)```', r'<pre><code>\2</code></pre>', html, flags=re.DOTALL)
+
         # 行内代码
         html = re.sub(r'`(.+?)`', r'<code>\1</code>', html)
-
-        # 代码块
-        html = re.sub(r'```(\w*)\n(.+?)```', r'<pre><code>\2</code></pre>', html, flags=re.DOTALL)
 
         # 引用
         html = re.sub(r'^&gt;\s+(.+)$', r'<blockquote>\1</blockquote>', html, flags=re.MULTILINE)
@@ -388,6 +388,9 @@ class MarkdownEditor(QMainWindow):
         # 水平线
         html = re.sub(r'^---+$', '<hr>', html, flags=re.MULTILINE)
         html = re.sub(r'^\*\*\*+$', '<hr>', html, flags=re.MULTILINE)
+
+        # 表格解析 (GFM 风格) —— 在段落处理之前，避免表格行被包成 <p>
+        html = self._convert_tables(html)
 
         # 段落处理
         lines = html.split('\n')
@@ -410,6 +413,86 @@ class MarkdownEditor(QMainWindow):
         html = re.sub(r'<p>\s*</p>', '', html)
 
         return html
+
+    def _convert_tables(self, text):
+        """将 GFM 风格的 Markdown 表格转换为 HTML 表格
+
+        支持的格式::
+
+            | 列1 | 列2 |
+            | --- | --- |
+            | 数据1 | 数据2 |
+
+        处理规则:
+        - 表头行必须以 ``|`` 开头
+        - 第二行必须是分隔符行（仅含 ``- : |`` 与空白）
+        - 数据行以 ``|`` 开头，连续收集直到非表格行
+        - 列数以表头为准，自动补齐或截断数据行
+        - 对齐标记 ``:---`` / ``---:`` 被识别但不做样式区分（Qt 富文本不支持单元格 text-align）
+        """
+        import re
+
+        lines = text.split('\n')
+        result = []
+        i = 0
+        n = len(lines)
+
+        # 分隔符行: 可选前导 |, 列定义 :?-+:?, 列间 |, 可选尾部 |
+        sep_pattern = re.compile(
+            r'^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$'
+        )
+
+        def parse_row(line):
+            """解析单行表格为单元格列表（自动剥离首尾的 |）"""
+            line = line.strip()
+            if line.startswith('|'):
+                line = line[1:]
+            if line.endswith('|'):
+                line = line[:-1]
+            return [cell.strip() for cell in line.split('|')]
+
+        while i < n:
+            # 检测表格起始: 当前行以 | 开头 且 下一行匹配分隔符模式
+            if (i + 1 < n
+                    and lines[i].lstrip().startswith('|')
+                    and sep_pattern.match(lines[i + 1])):
+
+                headers = parse_row(lines[i])
+                num_cols = len(headers)
+
+                # 收集所有数据行（以 | 开头的连续行）
+                body_rows = []
+                j = i + 2
+                while j < n and lines[j].lstrip().startswith('|'):
+                    body_rows.append(parse_row(lines[j]))
+                    j += 1
+
+                # 构建表头
+                th_cells = ''.join(f'<th>{h}</th>' for h in headers)
+
+                # 构建表体（补齐或截断到表头列数）
+                body_trs = []
+                for cells in body_rows:
+                    if len(cells) < num_cols:
+                        cells = cells + [''] * (num_cols - len(cells))
+                    else:
+                        cells = cells[:num_cols]
+                    td_cells = ''.join(f'<td>{c}</td>' for c in cells)
+                    body_trs.append(f'<tr>{td_cells}</tr>')
+
+                table_html = (
+                    '<table>'
+                    f'<thead><tr>{th_cells}</tr></thead>'
+                    f'<tbody>{"".join(body_trs)}</tbody>'
+                    '</table>'
+                )
+                result.append(table_html)
+                i = j
+            else:
+                result.append(lines[i])
+                i += 1
+
+        return '\n'.join(result)
 
     def update_read_preview(self):
         """更新阅读模式的预览"""
