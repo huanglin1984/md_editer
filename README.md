@@ -1,4 +1,4 @@
-# Markdown Editor
+# Markdown Editor(markdown file edit and review mini-tool)
 
 一个基于 PyQt5 的 Markdown 编辑器，支持编辑模式和阅读模式。
 
