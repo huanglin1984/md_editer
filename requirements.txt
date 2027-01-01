@@ -1,7 +1,10 @@
 PyQt5>=5.15.0
 markdown-it-py>=3.0.0
 mdit-py-plugins>=0.4.0
-linkify-it-py>=2.0.0
+# 上界必需:markdown-it-py 4.3.0 的 rules_core/linkify.py 仍调用 linkify.pretest(),
+# 而 linkify-it-py 3.0.0 已删除该方法(只剩 test()),两者组合会在启用 linkify=True 时
+# 直接抛 AttributeError,导致整条预览渲染链路失败。降到 2.x 即恢复。
+linkify-it-py>=2.0.0,<3.0.0
 Pygments>=2.15.0
 
 # 外部(可选):LaTeX 数学公式渲染需要本机装 TeX Live 或 MiKTeX

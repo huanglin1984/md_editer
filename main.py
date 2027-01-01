@@ -73,6 +73,7 @@ logger.info(f"  Python:   {platform.python_version()}")
 logger.info(f"  平台:     {platform.platform()}")
 logger.info(f"  工作目录: {os.getcwd()}")
 logger.info(f"  日志目录: {LOG_DIR}")
+logger.info(f"  启动参数: {sys.argv[1:] if len(sys.argv) > 1 else '(无)'}")
 try:
     from PyQt5.QtCore import QT_VERSION_STR, PYQT_VERSION_STR
     logger.info(f"  Qt:       {QT_VERSION_STR}")

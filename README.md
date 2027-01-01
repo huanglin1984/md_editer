@@ -64,9 +64,10 @@ md_editer/
 │   ├── test_table.py        # 23 个 CommonMark + GFM + 任务列表/脚注/代码高亮用例
 │   ├── test_e2e.py          # Qt offscreen 真实渲染 E2E 测试
 │   ├── test_math.py         # 30 个 LaTeX 公式解析 + 渲染 + 缓存 + 降级用例
-│   └── test_menu.py         # 87 个菜单 + 临时文件 + 预览切换的功能用例
+│   ├── test_menu.py         # 87 个菜单 + 临时文件 + 预览切换的功能用例
+│   └── test_startup.py      # 启动参数(右键打开方式 / 命令行)加载的回归用例
 ├── MD_editer.spec           # PyInstaller onedir 打包配置(conda-forge 兼容)
-├── requirements.txt         # 仅依赖 PyQt5>=5.15.0
+├── requirements.txt         # PyQt5 + markdown-it-py + mdit-py-plugins + linkify-it-py + Pygments
 ├── LICENSE                  # MIT
 ├── logs/                    # 按天滚动日志目录(运行后自动生成,保留 7 天)
 └── .vscode/                 # launch.json + settings.json(可选)
@@ -99,6 +100,27 @@ python main.py
 - 启动横幅打印 Python / Qt / PyQt5 版本到日志
 - 默认进入**阅读模式**并**最大化窗口**
 
+### 3. 直接打开指定文件(命令行 / 右键「打开方式」)
+
+```bash
+python main.py D:\notes\readme.md
+```
+
+打包后的 `MD_editer.exe` 同样支持 —— 可以把它设为 `.md` 的默认打开方式:
+
+```text
+MD_editer.exe "%1"
+```
+
+实现要点:`main()` 会读取 `sys.argv[1:]`,经 `parse_startup_paths()` 规整(去残留引号 /
+展开 `~` / 转绝对路径)后交给 `MarkdownEditor.open_startup_files()`,走与菜单「打开」
+完全相同的 `FileController.load_file()` 状态机路径,因此最近打开列表、文件名标签、
+窗口标题、阅读/编辑双预览都会同步刷新。
+
+- 不存在的路径只记日志、静默跳过,不会弹窗打断启动
+- 多个参数时只打开第一个有效文件(右键「打开方式」只传一个)
+- 保持启动时的阅读模式 —— 右键的意图是「看这个文件」
+
 > Windows 下控制台窗口会被自动隐藏;若想查看调试日志,直接打开 `logs/md_editor_YYYY-MM-DD.log`。
 
 ---
@@ -126,6 +148,12 @@ python tests/test_math.py
 #    _file_label_text / _window_title 三态分支
 #    通过类属性 SETTINGS_ORG / SETTINGS_APP 隔离,不会污染真实配置
 python tests/test_menu.py
+
+# 5) 启动参数回归测试 —— 锁定「右键打开方式 / 命令行传文件」的修复:
+#    parse_startup_paths 纯函数(去引号/展开 ~/绝对路径/丢空串/默认取 sys.argv[1:])
+#    + open_startup_files(正常打开 / 不存在路径静默跳过 / 只开第一个 / 空参数)
+#    + 关键回归点:打开后 read_preview 与 edit_preview 必须都含文件内容
+python tests/test_startup.py
 ```
 
 ---

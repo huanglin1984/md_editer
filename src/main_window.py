@@ -17,6 +17,8 @@ Markdown 解析走 markdown_parser.markdown_to_html(由 preview_renderer 串联)
 
 import os
 import sys
+import html
+import logging
 
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QMessageBox, QShortcut, QToolBar, QSizePolicy,
@@ -267,39 +269,67 @@ class MarkdownEditor(QMainWindow):
     # 预览渲染
     # ====================================================================
 
+    def _render_preview_html(self, md_text: str) -> str:
+        """把 Markdown 渲染成预览 HTML;渲染失败时返回**可见的**错误提示。
+
+        为什么不让异常直接往上抛:
+            FileController._fire_file_changed 会把回调异常吞掉、只记一条 warning,
+            于是预览区悄悄保留旧内容或空白 —— 用户看到的现象就是
+            「文件打开了但什么都不显示」,而且现场没有任何线索。
+            这里把失败转成预览区里的红色提示 + 一条带 traceback 的日志,
+            让问题当场可见。(例如 markdown-it-py 4.3.0 + linkify-it-py 3.0.0
+            缺 pretest 的组合,曾经就是这样被静默吞掉的。)
+
+        Args:
+            md_text: 原始 Markdown 文本。
+
+        Returns:
+            可直接喂给 QTextEdit.setHtml 的 HTML 字符串。
+        """
+        try:
+            return render_markdown(
+                md_text, self.font_zoom, self.base_font_size,
+                file_dir=self._file_dir_for_preview(),
+            )
+        except Exception as e:
+            logging.exception("预览渲染失败")
+            return (
+                "<p style='color:#c0392b;'>预览渲染失败:</p>"
+                "<pre style='color:#c0392b;white-space:pre-wrap;'>"
+                f"{html.escape(str(e))}</pre>"
+                "<p style='color:gray;'>详情见 logs/ 下当日日志。</p>"
+            )
+
     def _update_edit_preview(self):
         """更新编辑模式右侧预览。
 
-        file_dir 传给 render_markdown → markdown_parser → 图片相对路径解析,
-        临时文件下传 None(系统 Temp 目录不适合作为图片基准)。
+        一律从编辑器读(编辑器是唯一真相),图片相对路径基准由
+        _file_dir_for_preview 决定。
         """
-        md_text = self.editor.toPlainText()
-        file_dir = self._file_dir_for_preview()
-        self.edit_preview.setHtml(render_markdown(
-            md_text, self.font_zoom, self.base_font_size, file_dir=file_dir,
-        ))
+        self.edit_preview.setHtml(
+            self._render_preview_html(self.editor.toPlainText())
+        )
 
     def _update_read_preview(self):
         """更新阅读模式的全屏预览。
         临时文件状态从编辑器读(磁盘可能还没写);
-        真实文件从磁盘读;无文件占位。
+        真实文件从磁盘读;无文件显示占位。
         """
-        file_dir = self._file_dir_for_preview()
         if self._files.is_temp_file():
-            md_text = self.editor.toPlainText()
-            self.read_preview.setHtml(render_markdown(
-                md_text, self.font_zoom, self.base_font_size, file_dir=file_dir,
-            ))
+            self.read_preview.setHtml(
+                self._render_preview_html(self.editor.toPlainText())
+            )
             return
         if self._files.current_file:
             try:
                 md_text = self._load_content_from_disk(self._files.current_file) or ""
             except Exception as e:
-                self.read_preview.setHtml(f"<p>错误: {e}</p>")
+                self.read_preview.setHtml(
+                    "<p style='color:#c0392b;'>读取文件失败: "
+                    f"{html.escape(str(e))}</p>"
+                )
                 return
-            self.read_preview.setHtml(render_markdown(
-                md_text, self.font_zoom, self.base_font_size, file_dir=file_dir,
-            ))
+            self.read_preview.setHtml(self._render_preview_html(md_text))
         else:
             self.read_preview.setHtml(
                 "<p style='color: gray; text-align: center;'>"
@@ -392,6 +422,44 @@ class MarkdownEditor(QMainWindow):
             self.statusBar().showMessage(f"已打开: {path}")
             self._update_read_preview()
 
+    def open_startup_files(self, raw_args=None) -> bool:
+        """打开启动参数携带的文件(右键『打开方式』/ 命令行传入)。
+
+        为什么必须有这个方法:
+            Windows 资源管理器右键『打开方式』会把被点中的文件路径作为 argv[1]
+            交给 exe。QApplication 只负责建事件循环,不会替你加载任何文件;
+            以前 main() 完全没读 sys.argv,于是程序能起来,但预览区只剩
+            『请打开一个 Markdown 文件』占位符 —— 就是那个「只能启动、不能显示内容」
+            的 bug。
+
+        行为约定:
+          - 路径规整交给 parse_startup_paths(去引号 / 展开 ~ / 转绝对路径)
+          - 不存在的路径只记日志、静默跳过,不弹窗打断启动
+          - 只打开第一个有效文件,其余忽略并记日志
+            (右键『打开方式』只传一个文件;多文件场景不在当前需求内)
+          - 走 FileController.load_file,与菜单『打开』共用同一条状态机路径,
+            因此 recent_files / file_label / 窗口标题 / 双预览都会被正确刷新
+          - 不切模式:保持启动时的阅读模式(用户右键的意图是"看这个文件")
+
+        Args:
+            raw_args: 原始参数序列;None 表示取 sys.argv[1:]。
+
+        Returns:
+            True 表示成功打开了某个文件。
+        """
+        for path in parse_startup_paths(raw_args):
+            if not os.path.isfile(path):
+                logging.warning("启动参数不是可读文件,已忽略: %s", path)
+                continue
+            if self._files.load_file(path):
+                self._recent.add(path)
+                self._populate_recent_menu()
+                self.statusBar().showMessage(f"已打开: {path}")
+                logging.info("启动参数打开文件成功: %s", path)
+                return True
+            logging.warning("启动参数文件加载失败: %s", path)
+        return False
+
     # ====================================================================
     # 最近打开菜单
     # ====================================================================
@@ -477,14 +545,60 @@ class MarkdownEditor(QMainWindow):
 # 程序入口
 # ====================================================================
 
-def main():
-    """程序主入口。"""
+def parse_startup_paths(raw_args=None):
+    """把命令行参数规整成候选文件路径列表。
+
+    单独拆成模块级纯函数(不碰 Qt)是为了能脱离 GUI 单测。
+
+    处理:
+      - raw_args 为 None 时取 sys.argv[1:](跳过 argv[0] 的 exe 路径)
+      - 去掉首尾空白与可能残留的双引号
+        (某些『打开方式』注册项写成 `MD_editer.exe "%1"`,个别环境会把引号一起传进来)
+      - 展开 `~` 并转绝对路径(相对路径按当前工作目录解析)
+      - 丢弃空串
+
+    故意不在这里判断文件是否存在:那是 open_startup_files 的职责,
+    这样调用方可以自己决定"静默跳过"还是"弹窗报错"。
+
+    Args:
+        raw_args: 原始参数序列;None 表示取 sys.argv[1:]。
+
+    Returns:
+        规整后的绝对路径列表(可能为空)。
+    """
+    args = sys.argv[1:] if raw_args is None else raw_args
+    paths = []
+    for raw in args:
+        if raw is None:
+            continue
+        cleaned = str(raw).strip().strip('"').strip()
+        if not cleaned:
+            continue
+        paths.append(os.path.abspath(os.path.expanduser(cleaned)))
+    return paths
+
+
+def main(argv=None):
+    """程序主入口。
+
+    Args:
+        argv: 待打开的文件路径序列;None 表示取 sys.argv[1:]。
+              右键『打开方式』时 Windows 会把文件路径放在这里。
+    """
+    # 先把启动参数拷出来:后面 QApplication / Qt 内部可能改写 sys.argv
+    startup_args = list(sys.argv[1:] if argv is None else argv)
+
     app = QApplication(sys.argv)
     app.setStyle('Fusion')
     app.setFont(QFont('Segoe UI', 10))
 
     window = MarkdownEditor()
     window.show()
+
+    # 关键:必须在 show() 之后、exec_() 之前加载启动文件,
+    # 否则右键『打开方式』只会启动一个空窗口。
+    if startup_args:
+        window.open_startup_files(startup_args)
 
     sys.exit(app.exec_())
 

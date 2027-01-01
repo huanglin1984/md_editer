@@ -218,3 +218,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- 本项目运行时产物 ----
+# main.py 按天滚动的日志目录,纯运行时产物,不入库
+logs/
