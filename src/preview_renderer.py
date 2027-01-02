@@ -23,12 +23,17 @@ def render_markdown(
     base_font_size: int = 28,
     file_dir: str | None = None,
     pygments_style: str = "monokai",
+    on_math_ready=None,
 ) -> str:
     """一步到位:Markdown 文本 → 完整预览 HTML。
 
     串联 markdown_to_html + render_preview,主窗口直接调这个最省事。
+
+    on_math_ready: 公式就绪回调(可选),见 markdown_to_html 的说明。
     """
-    content = markdown_to_html(md_text, file_dir=file_dir)
+    content = markdown_to_html(
+        md_text, file_dir=file_dir, on_math_ready=on_math_ready,
+    )
     return render_preview(
         content,
         font_zoom=font_zoom,
@@ -105,6 +110,17 @@ def render_preview(
         th {{ background-color: #f4f4f4; }}
         /* Pygments 代码高亮(由 get_pygments_css 注入) */
         {pygments_css}
+        /* 公式正在后台编译时的占位样式 */
+        .math-pending code {{
+            background: #f4f4f4;
+            color: #888;
+            padding: 2px 4px;
+            border-radius: 3px;
+        }}
+        .math-pending-block {{
+            text-align: center;
+            margin: 1em 0;
+        }}
     </style>
     </head>
     <body>

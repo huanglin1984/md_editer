@@ -19,8 +19,44 @@ from pathlib import Path
 
 
 # ==================== 日志配置 ====================
-LOG_DIR = Path(__file__).resolve().parent / "logs"
-LOG_DIR.mkdir(exist_ok=True)
+def _resolve_log_dir() -> Path:
+    """决定日志目录。
+
+    - 开发模式:项目根/logs
+    - 打包后:exe 同级/logs(部署目录可能被设成只读 → 回退到用户数据区)
+    - 全部不可写:退到系统临时目录 —— 无论如何都不能让程序起不来
+
+    注意:PyInstaller 打包后 __file__ 指向 _internal/ 内部,
+    所以打包场景必须用 sys.executable 的目录,否则日志会落在 _internal/logs。
+    """
+    if getattr(sys, "frozen", False):
+        base = Path(sys.executable).resolve().parent
+    else:
+        base = Path(__file__).resolve().parent
+
+    candidates = [base / "logs"]
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            candidates.append(Path(local) / "MD_editer" / "logs")
+
+    for cand in candidates:
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / ".write_probe"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return cand
+        except Exception:
+            continue
+
+    import tempfile
+    fallback = Path(tempfile.gettempdir()) / "MD_editer_logs"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
+
+
+LOG_DIR = _resolve_log_dir()
 
 LOG_FORMAT = "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -59,6 +95,14 @@ def setup_logging() -> logging.Logger:
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(formatter)
     root.addHandler(file_handler)
+
+    # 3) 第三方库降噪。
+    #    markdown_it 每解析一个 block rule 打一条 DEBUG,PyQt5.uic 每设置一个
+    #    属性打一条 DEBUG —— 渲染一篇文章就是上千行,一天能写出几 MB,
+    #    而且每条都要同步写盘,直接拖慢渲染。
+    #    我们自己的日志(root)保持 DEBUG,第三方只留 WARNING 以上。
+    for noisy in ("markdown_it", "mdit_py_plugins", "PyQt5", "pygments"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
     return root
 

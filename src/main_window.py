@@ -23,7 +23,7 @@ import logging
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QMessageBox, QShortcut, QToolBar, QSizePolicy,
 )
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QObject, QTimer, pyqtSignal
 from PyQt5.QtGui import QKeySequence, QFont
 from PyQt5 import uic
 
@@ -33,6 +33,29 @@ from .markdown_parser import markdown_to_html
 from .preview_renderer import render_markdown, render_preview
 from .recent_files import RecentFilesManager
 from .file_controller import FileController
+from .resizable_preview import ResizablePreview
+
+
+class _MathBridge(QObject):
+    """后台线程 → GUI 线程的信号桥。
+
+    公式编译跑在后台线程里,不能直接碰 Qt 控件。这里用一个 signal 做跨线程
+    投递:AutoConnection 在『发射线程 ≠ 接收线程』时自动转成队列连接,
+    回调因此总是落在 GUI 线程上执行。
+    """
+
+    ready = pyqtSignal()
+
+    def notify(self, _html=None):
+        """公式编译完成通知 —— 可从后台线程直接调用。
+
+        参数是编译好的 HTML 片段,这里用不到,只是为了让回调签名能接住
+        MathRenderer 传过来的结果(纯通知语义)。
+
+        emit() 是线程安全的;跨线程投递由 Qt 的 AutoConnection 自动完成
+        (发射线程不是接收线程时转成队列连接,回调落在 GUI 线程)。
+        """
+        self.ready.emit()
 
 
 class MarkdownEditor(QMainWindow):
@@ -59,6 +82,15 @@ class MarkdownEditor(QMainWindow):
         self.base_font_size = 28      # 正文字体基准大小
         self._syncing_scroll = False  # 防止滚动同步死循环
 
+        # ================ 公式异步渲染 ================
+        # 公式编译(latex)可能耗时数秒,放后台线程,完成后经信号回 GUI 线程重渲染。
+        self._math_bridge = _MathBridge()
+        self._math_bridge.ready.connect(self._on_math_ready)
+        self._math_timer = QTimer(self)
+        self._math_timer.setSingleShot(True)
+        self._math_timer.setInterval(0)
+        self._math_timer.timeout.connect(self._refresh_previews)
+
         # ================ 模块注入 ================
         self._recent = RecentFilesManager(
             org=self.SETTINGS_ORG, app=self.SETTINGS_APP,
@@ -72,6 +104,7 @@ class MarkdownEditor(QMainWindow):
         )
 
         # ================ 装配顺序 ================
+        self._setup_read_column()     # 阅读模式预览收进定宽内容列(可拖拽调宽)
         self.apply_styles()           # 样式表(字体缩放依赖此处的样式字符串拼接)
         self.setup_menu()             # 菜单(QAction 需要 menu_file / menu_recent 容器)
         self.setup_connections()      # 工具栏按钮 + 菜单 actions + 编辑器信号
@@ -101,6 +134,43 @@ class MarkdownEditor(QMainWindow):
         QShortcut(QKeySequence("Ctrl+O"), self).activated.connect(self._on_open_btn_clicked)
         QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(self._on_save_btn_clicked)
         QShortcut(QKeySequence("Ctrl+E"), self).activated.connect(self.toggle_mode)
+
+    def _setup_read_column(self):
+        """把阅读模式预览收进『定宽 + 可拖拽调宽』的内容列。
+
+        为什么要有这一步:
+            原来 read_preview 直接铺满主窗口,主窗口一拉宽,正文行宽跟着拉宽,
+            1920 宽的屏上一行能塞一百多个汉字,阅读体验直接崩掉。
+            收进内容列之后,显示宽度与主窗口宽度解耦:主窗口再宽,正文行宽不变;
+            用户还可以直接用鼠标拖内容列左边缘的把手实时调宽。
+
+        注意 setParent 的坑:
+            Qt 的 QWidget.setParent 会把控件置为隐藏状态,所以 ResizablePreview
+            内部在 set_content() 里显式 show() 了一次,否则预览区会一片空白。
+        """
+        # .ui 里 read_preview 是 read_layout 的直接子项,先摘出来再装进内容列
+        self.read_layout.removeWidget(self.read_preview)
+
+        self.read_column = ResizablePreview(
+            parent=self.read_widget,
+            org=self.SETTINGS_ORG,
+            app=self.SETTINGS_APP,
+        )
+        self.read_layout.addWidget(self.read_column)
+        self.read_column.set_content(self.read_preview)
+
+        self.read_column.content_width_changed.connect(self._on_read_width_changed)
+        self.read_column.drag_finished.connect(self._on_read_drag_finished)
+
+    def _on_read_width_changed(self, width):
+        """内容列宽度变化 —— 状态栏实时反馈当前宽度。"""
+        self.statusBar().showMessage(f"显示宽度: {width} px")
+
+    def _on_read_drag_finished(self):
+        """拖拽结束 —— 状态栏恢复成当前模式提示。"""
+        self.statusBar().showMessage(
+            "阅读模式" if self.mode == "read" else "编辑模式"
+        )
 
     def setup_menu(self):
         """构建文件菜单。所有 QAction 用代码创建,统一管理快捷键 + 回调。"""
@@ -269,6 +339,27 @@ class MarkdownEditor(QMainWindow):
     # 预览渲染
     # ====================================================================
 
+    def _on_math_ready(self):
+        """某个公式在后台编译完成 —— 合并成一次重渲染。
+
+        用 singleShot(0) 的 QTimer 合并:一篇文章可能有几十个公式,
+        若每个都触发一次全量重渲染,等于几十次无谓的排版。
+        """
+        if not self._math_timer.isActive():
+            self._math_timer.start()
+
+    def _refresh_previews(self):
+        """公式就绪后整体重渲染双预览。
+
+        此时公式已经进了内存缓存,重渲染不会再排队新的编译任务,
+        所以这个过程是收敛的(不会自激循环)。
+        """
+        try:
+            self._update_read_preview()
+            self._update_edit_preview()
+        except Exception:
+            logging.exception("公式就绪后重渲染失败")
+
     def _render_preview_html(self, md_text: str) -> str:
         """把 Markdown 渲染成预览 HTML;渲染失败时返回**可见的**错误提示。
 
@@ -290,6 +381,7 @@ class MarkdownEditor(QMainWindow):
             return render_markdown(
                 md_text, self.font_zoom, self.base_font_size,
                 file_dir=self._file_dir_for_preview(),
+                on_math_ready=self._math_bridge.notify,
             )
         except Exception as e:
             logging.exception("预览渲染失败")

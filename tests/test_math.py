@@ -193,6 +193,62 @@ html = markdown_to_html(md)
 check("列表项内公式识别", html.count('class="math math-inline"') == 2)
 
 
+# ================ 15. AMS 环境 + HTML 实体(回归) ================
+# 这两个 bug 曾让所有多行对齐公式(\begin{align} 等)静默降级成源码占位:
+#   1) markdown-it 把 & 转义成 &amp;,解析器直接把转义后的 HTML 喂给 latex -> exit=1
+#   2) 块级模板把公式包进 \[...\],而 align 本身就是 display math,不能再包 -> amsmath 报错
+print("--- 15. AMS 环境 + HTML 实体 ---")
+
+from src import markdown_parser as _mp  # noqa: E402
+from src.math_renderer import _uses_display_env  # noqa: E402
+
+ALIGN_MD = "$$\n\\begin{align}\na &= b + c \\\\\nd &= e + f\n\\end{align}\n$$"
+
+
+class _Recorder(MathRenderer):
+    """记录真正喂给 LaTeX 的公式源码。"""
+
+    def __init__(self):
+        super().__init__(tex_bin_dir="/fake/bin", cache_dir="")
+        self.seen = []
+
+    def is_available(self):
+        return True
+
+    def _compile_to_png_b64(self, formula, mode):
+        self.seen.append((mode, formula))
+        return "ZmFrZQ=="
+
+
+_rec = _Recorder()
+_real_default = _mp.get_default_renderer
+_mp.get_default_renderer = lambda: _rec
+try:
+    _mp.markdown_to_html(ALIGN_MD)
+finally:
+    _mp.get_default_renderer = _real_default
+
+check("解析器把公式喂给了渲染器", len(_rec.seen) == 1)
+_mode, _formula = _rec.seen[0]
+check("公式里没有残留的 HTML 实体(&amp;)",
+      "&amp;" not in _formula, f"formula={_formula!r}")
+check("公式里是对齐符 & 而不是实体", "&=" in _formula)
+check("检测到 align 属于 display 环境", _uses_display_env(_formula) is True)
+check("普通公式不会被误判成 display 环境",
+      _uses_display_env("x = \\frac{1}{2}") is False)
+
+if r.is_available():
+    r.clear_cache()
+    _html = r.render_block(
+        "\\begin{align}\na &= b + c \\\\\nd &= e + f\n\\end{align}"
+    )
+    check("align 环境真实渲染成功(不再降级)",
+          "data:image/png;base64," in _html and "math-error" not in _html,
+          _html[:160])
+else:
+    print("  ⏭️ 跳过(LaTeX 不可用,不能验证 align 真实渲染)")
+
+
 print(f"\n{'=' * 50}")
 print(f"结果: {passed}/{total} 通过")
 sys.exit(0 if passed == total else 1)

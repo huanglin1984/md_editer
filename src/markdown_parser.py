@@ -34,7 +34,7 @@ import html as html_lib
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from markdown_it import MarkdownIt
 from mdit_py_plugins.dollarmath import dollarmath_plugin
@@ -69,12 +69,23 @@ _MD = (
 )
 
 
-def markdown_to_html(text: str, file_dir: Optional[str] = None) -> str:
+def markdown_to_html(
+    text: str,
+    file_dir: Optional[str] = None,
+    on_math_ready: Optional[Callable[[str], None]] = None,
+) -> str:
     """Markdown → HTML 主入口。
 
     Args:
         text: 原始 Markdown 文本。
         file_dir: 当前 MD 文件所在目录(用于解析图片相对路径);None 时图片原样保留。
+        on_math_ready: 公式就绪回调(可选)。
+            - None(默认):同步渲染,返回的 HTML 里公式已经是最终图片。
+              调用方(比如单测)拿到的就是成品,不会等后台线程。
+            - 传入回调:走异步路径 —— 未缓存的公式先返回『渲染中』占位符,
+              编译在后台线程进行,每个公式编译完都会回调 on_math_ready(html),
+              调用方据此触发一次整体重渲染,把占位符换成真实图片。
+              GUI 用这条路径,避免 latex 编译(单个公式 3~8 秒)冻结界面。
 
     Returns:
         QTextEdit / 浏览器可渲染的 HTML 字符串。
@@ -85,7 +96,7 @@ def markdown_to_html(text: str, file_dir: Optional[str] = None) -> str:
     #   1. 公式 → 必须先于代码块高亮(避免 Pygments 处理 <span class="math">)
     #   2. 代码块高亮 → 必须先于图片解析(代码块里可能有 <img> 但极少)
     #   3. 图片相对路径解析
-    html = _render_math(html)
+    html = _render_math(html, on_math_ready)
     html = _highlight_code(html)
     if file_dir:
         html = _resolve_image_paths(html, file_dir)
@@ -110,19 +121,44 @@ _BLOCK_MATH_RE = re.compile(
 )
 
 
-def _render_math(html: str) -> str:
+def _render_math(
+    html: str,
+    on_math_ready: Optional[Callable[[str], None]] = None,
+) -> str:
     """把 dollarmath 输出的 <span class="math inline">/<div class="math block">
     替换成 MathRenderer 生成的 base64 PNG <img>(/降级占位)。
+
+    on_math_ready 为 None 时同步渲染(默认);
+    传入回调时走异步路径:未缓存的公式先给占位符,后台编译完成后回调通知。
+
+    关键:公式内容必须先做 **HTML 实体反转义** 再喂给 LaTeX。
+        markdown-it 输出的是 HTML,公式里的 `&` `<` `>` 会被转义成
+        `&amp;` `&lt;` `&gt;`。LaTeX 要的是裸字符 —— 不反转义的话,
+        所有带对齐的环境(\\begin{align} / aligned / array / cases)都会
+        因为 `a &amp;= b` 而 latex exit=1,直接降级成源码占位。
     """
     renderer = get_default_renderer()
 
-    def _inline_repl(m):
-        latex = m.group(1)
-        return renderer.render_inline(latex)
+    def _latex_of(m) -> str:
+        """取公式源码(HTML 实体还原成裸字符)。"""
+        return html_lib.unescape(m.group(1))
 
-    def _block_repl(m):
-        latex = m.group(1)
-        return renderer.render_block(latex)
+    if on_math_ready is None:
+        def _inline_repl(m):
+            return renderer.render_inline(_latex_of(m))
+
+        def _block_repl(m):
+            return renderer.render_block(_latex_of(m))
+    else:
+        def _inline_repl(m):
+            return renderer.render_async(
+                _latex_of(m), "inline", on_math_ready,
+            )
+
+        def _block_repl(m):
+            return renderer.render_async(
+                _latex_of(m), "block", on_math_ready,
+            )
 
     # 注意:先块级后行内(块级 div 可能包含 span,但本场景不会)
     html = _BLOCK_MATH_RE.sub(_block_repl, html)

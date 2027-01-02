@@ -63,7 +63,7 @@ md_editor/
 | 包体积 | **+0 MB**（仅 PyQt5） | +50 MB（PyQtWebEngine = Chromium 内核） |
 | 离线工作 | ✅ 完全离线 | ❌ KaTeX 需 CDN 或本地打包 |
 | LaTeX 兼容 | ✅ **完整**（`\begin{align}` `\begin{bmatrix}` 矩阵 / 宏 / 多行） | ❌ KaTeX 不支持 `align` 等 AMS 环境 |
-| 渲染速度 | 慢（每次公式调 `latex` 子进程，~50-200ms） | 快（JS 客户端，~5ms） |
+| 渲染速度 | 慢（每次公式调 `latex` 子进程，**实测 3~8 秒/公式**，不是几十毫秒） | 快（JS 客户端，~5ms） |
 | 主题/CSS 灵活性 | ❌（QSS 子集） | ✅ 任意 CSS |
 | 启动速度 | 快 | 慢（Chromium 初始化） |
 | 与 VSCode 渲染一致性 | 中（自实现 parser 有边界 case） | 高（同一 markdown-it 内核） |
@@ -260,3 +260,29 @@ D:\software\miniforge3      ← conda-forge,spec 文件面向
 **最后更新**：2026-10-13  
 **当前状态**：140 用例全过，本路线"QTextEdit + 本地 LaTeX"差异化优势明显  
 **下一步**：建议按阶段 1 三项推进（markdown-it-py + Pygments + 图片路径）
+
+---
+
+## 附：2027-01-02 实测修正（启动性能）
+
+路线图里"每次公式调 latex ~50-200ms"是**错的**,本机实测差了一个数量级:
+
+| 动作 | 实测耗时 | 说明 |
+|---|---|---|
+| `latex` 首次编译(冷) | ~8.3 s | TeX Live 首次读 texmf 树 + Defender 扫描 |
+| `latex` 后续编译(热) | ~3.5 s | 每次调用都要重新初始化 kpathsea |
+| `dvipng` 转 PNG | ~4 s | 同上,启动开销为主 |
+| **单公式总计** | **~4~8 s** | 同步跑在 GUI 线程上 = 界面直接卡死 |
+| 4 公式文档首屏(修复前) | **25 s+** | 窗口 3 s 出现,内容一直卡着 |
+| 同一文档第二次打开(修复后) | **~2 s** | 公式 PNG 命中磁盘缓存,不再调 latex |
+
+配套修复(见 README「架构设计要点」19~23 条):
+
+1. `CREATE_NO_WINDOW` —— `latex.exe`/`dvipng.exe` 是控制台子系统程序,GUI 程序 spawn 它们时
+   Windows 会新建控制台并拉起 `conhost.exe`,**任务栏上闪终端图标**(实测可捕获到
+   `conhost.exe` 的父进程就是 `latex.exe`)。
+2. 公式编译移到 daemon 后台线程 —— 界面不再冻结,公式渐进出现。
+3. 公式 PNG 磁盘缓存(`%LOCALAPPDATA%\MD_editer\math_cache`)—— 第二次打开秒开。
+
+> 结论不变:**不要为了速度切 KaTeX**。真正该优化的是「不要让 latex 阻塞界面」和「别重复编译」,
+> 而不是换渲染引擎 —— 换引擎会丢掉 `\begin{align}` 这类 AMS 环境支持。
